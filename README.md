@@ -4,11 +4,11 @@ Windows環境でFDK-AAC対応のFFmpegとOBS Studioをソースからビルド�
 
 ## 概要
 
-このプロジェクトは、MSVC環境でゼロからFFmpeg（FDK-AAC有効化）とOBS Studioをビルドするための2つのPowerShellスクリプトを提供します。
+このプロジェクトは、MSVC環境でゼロからFFmpeg(FDK-AAC有効化)とOBS Studioをビルドするための2つのPowerShellスクリプトを提供します。
 
 ### 主な特徴
 
-- **FDK-AAC対応**: 高品質なAACエンコーディング（最大576kbps、カットオフ20kHz）
+- **FDK-AAC対応**: 高品質なAACエンコーディング(最大576kbps、カットオフ20kHz)
 - **MSVC環境**: Visual Studio 2022のコンパイラを使用
 - **obs-deps統合**: OBS公式の依存関係ビルドシステムを活用
 - **完全自動化**: 環境チェックから依存関係のビルド、OBSのパッチ適用まで自動化
@@ -40,11 +40,11 @@ Windows環境でFDK-AAC対応のFFmpegとOBS Studioをソースからビルド�
 - Windows 10/11 (64bit)
 - メモリ: 16GB以上
 - ディスク空き容量: 20GB以上
-- CPU: マルチコア推奨（ビルドに30分～1時間程度）
+- CPU: マルチコア推奨(ビルドに30分～1時間程度)
 
 ## ビルド手順
 
-### STEP 1: obs-depsのビルド（FFmpeg依存関係）
+### STEP 1: obs-depsのビルド(FFmpeg依存関係)
 
 OBS公式のobs-depsリポジトリを使用して、FFmpegとその依存関係をビルドします。
 
@@ -52,7 +52,7 @@ OBS公式のobs-depsリポジトリを使用して、FFmpegとその依存関係
 .\build-scripts\01-build-obs-deps.ps1
 ```
 
-#### パラメータ（オプション）
+#### パラメータ(オプション)
 
 ```powershell
 # デフォルト設定
@@ -65,16 +65,16 @@ OBS公式のobs-depsリポジトリを使用して、FFmpegとその依存関係
 .\build-scripts\01-build-obs-deps.ps1 -Target arm64
 ```
 
-- `-WorkDir`: 作業ディレクトリ（デフォルト: `C:\temp`）
-- `-Target`: ターゲットアーキテクチャ（`x64`, `arm64`）
-- `-Configuration`: ビルド構成（`Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`）
+- `-WorkDir`: 作業ディレクトリ(デフォルト: `C:\temp`)
+- `-Target`: ターゲットアーキテクチャ(`x64`, `arm64`)
+- `-Configuration`: ビルド構成(`Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`)
 - `-Clean`: クリーンビルドを実行
 
 #### 主な処理内容
 
 1. **obs-depsのクローン**
    - タグ `2025-08-23` をチェックアウト
-   - LF改行コード設定（パッチ適用のため）
+   - LF改行コード設定(パッチ適用のため)
 
 2. **libfdk-aacスクリプトの追加**
    - `deps.ffmpeg/35-libfdk-aac.ps1` を自動生成
@@ -95,15 +95,15 @@ OBS公式のobs-depsリポジトリを使用して、FFmpegとその依存関係
 
 5. **依存関係のビルド**
    - x264, opus, vpx, SVT-AV1などの動画/音声コーデック
-   - libfdk-aac（高品質AACエンコーダー）
-   - FFmpeg（上記すべてのコーデックを有効化）
+   - libfdk-aac(高品質AACエンコーダー)
+   - FFmpeg(上記すべてのコーデックを有効化)
 
 #### ビルド成果物
 
 - 出力先: `C:\temp\obs-deps\windows\obs-ffmpeg-{version}-{target}`
 - 内容:
-  - `bin/`: FFmpegのDLLファイル（avcodec, avformat, avutil等）
-  - `lib/`: インポートライブラリ（.lib）
+  - `bin/`: FFmpegのDLLファイル(avcodec, avformat, avutil等)
+  - `lib/`: インポートライブラリ(.lib)
   - `include/`: ヘッダーファイル
 
 #### 所要時間
@@ -119,7 +119,7 @@ obs-depsでビルドした依存関係を使用して、OBS Studioをビルド�
 .\build-scripts\02-build-all-msvc.ps1
 ```
 
-#### パラメータ（オプション）
+#### パラメータ(オプション)
 
 ```powershell
 # デフォルト設定
@@ -129,22 +129,22 @@ obs-depsでビルドした依存関係を使用して、OBS Studioをビルド�
 .\build-scripts\02-build-all-msvc.ps1 -WorkDir "D:\build" -InstallPrefix "D:\obs-deps"
 ```
 
-- `-WorkDir`: 作業ディレクトリ（デフォルト: `C:\temp`）
-- `-InstallPrefix`: 依存関係のインストール先（デフォルト: `C:\obs-build-deps`）
-- `-ObsDepsPath`: obs-depsのパス（自動検出されます）
+- `-WorkDir`: 作業ディレクトリ(デフォルト: `C:\temp`)
+- `-InstallPrefix`: 依存関係のインストール先(デフォルト: `C:\obs-build-deps`)
+- `-ObsDepsPath`: obs-depsのパス(自動検出されます)
 
 #### 主な処理内容
 
 1. **環境チェック**
    - Visual Studio 2022の検出
-   - CMakeの検出（VS付属版を優先）
+   - CMakeの検出(VS付属版を優先)
    - Ninjaビルドシステムの検出
    - Gitの確認
    - MSYS2の確認
 
 2. **obs-deps依存関係の統合**
    - obs-depsのビルド成果物を検出
-   - 必要なファイル（bin, lib, include）をコピー
+   - 必要なファイル(bin, lib, include)をコピー
    - libfdk-aacの存在を確認
 
 3. **OBS Studioのクローン**
@@ -153,13 +153,13 @@ obs-depsでビルドした依存関係を使用して、OBS Studioをビルド�
 
 4. **ソースコードへのパッチ適用**
    
-   **a) ビットレート上限の変更（320kbps → 576kbps）**
+   **a) ビットレート上限の変更(320kbps → 576kbps)**
    - 対象ファイル:
      - `frontend/settings/OBSBasicSettings.cpp`
      - `UI/window-basic-settings.cpp`
    - FDK-AACの最大ビットレートを576kbpsに引き上げ
 
-   **b) 帯域幅設定の追加（カットオフ20kHz）**
+   **b) 帯域幅設定の追加(カットオフ20kHz)**
    - 対象ファイル: `plugins/obs-libfdk/obs-libfdk.c`
    - `AACENC_BANDWIDTH` パラメータを追加
    - 音質向上のため高周波数帯域を保持
@@ -167,7 +167,7 @@ obs-depsでビルドした依存関係を使用して、OBS Studioをビルド�
 5. **CMake設定**
    - Visual Studio 2022ジェネレーター使用
    - カスタムFFmpegパスを明示的に指定
-   - FDK-AACを有効化（`-DENABLE_LIBFDK=ON`）
+   - FDK-AACを有効化(`-DENABLE_LIBFDK=ON`)
    - 以下のFFmpegライブラリを指定:
      - avcodec, avformat, avutil
      - avdevice, avfilter
@@ -175,14 +175,14 @@ obs-depsでビルドした依存関係を使用して、OBS Studioをビルド�
 
 6. **MSBuildでビルド**
    - Release構成でビルド
-   - 並列ビルドを有効化（`-maxcpucount`）
+   - 並列ビルドを有効化(`-maxcpucount`)
    - カスタムFFmpegのDLLを実行ディレクトリにコピー
 
 #### ビルド成果物
 
 - 実行ファイル: `C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\obs64.exe`
 - プラグイン: 同じディレクトリ内
-- FFmpeg DLL: カスタムビルドのFFmpegライブラリ（FDK-AAC有効化）
+- FFmpeg DLL: カスタムビルドのFFmpegライブラリ(FDK-AAC有効化)
 
 ## 使用方法
 
@@ -197,14 +197,14 @@ C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\obs64.exe
 1. OBS Studioを起動
 2. **設定** → **出力** → **詳細**
 3. **音声エンコーダ**タブで「**libfdk AAC**」を選択
-4. **ビットレート**で「**576**」を選択（最大値）
+4. **ビットレート**で「**576**」を選択(最大値)
 5. 設定を保存
 
 ### 音質の違い
 
-- **標準AAC（128kbps）**: 一般的な配信品質
-- **FDK-AAC（320kbps）**: 高品質（標準設定）
-- **FDK-AAC（576kbps）**: 最高品質（このビルドの最大値）
+- **標準AAC(128kbps)**: 一般的な配信品質
+- **CoreAudio AAC(320kbps)**: 一般的な高品質
+- **FDK-AAC(576kbps)**: 最高品質(このビルドの最大値)
   - カットオフ周波数20kHz
   - 音楽配信やアーカイブに最適
 
@@ -218,7 +218,7 @@ C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\obs64.exe
 
 **解決策:**
 1. https://www.msys2.org/ からMSYS2をダウンロード
-2. デフォルト設定（`C:\msys64`）でインストール
+2. デフォルト設定(`C:\msys64`)でインストール
 3. スクリプトを再実行
 
 ### Visual Studio 2022が見つからない
@@ -248,7 +248,7 @@ C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\obs64.exe
    ```powershell
    .\build-scripts\01-build-obs-deps.ps1 -Clean
    ```
-3. ディスク容量を確認（20GB以上必要）
+3. ディスク容量を確認(20GB以上必要)
 
 ### CMakeの設定に失敗
 
@@ -331,15 +331,15 @@ C:\obs-build-deps\               # 統合された依存関係
 obs-depsは、OBS Studioの依存関係を統一的にビルドするための公式ツールです。
 
 **特徴:**
-- 各依存関係ごとにPowerShellスクリプト（`XX-libname.ps1`）を用意
+- 各依存関係ごとにPowerShellスクリプト(`XX-libname.ps1`)を用意
 - CMakeベースのビルドシステム
 - Windows, macOS, Linuxに対応
-- バージョン管理が容易（Gitタグで固定）
+- バージョン管理が容易(Gitタグで固定)
 
 **ビルドプロセス:**
 1. `Build-Dependencies.ps1` を実行
-2. 指定されたパッケージ（ffmpeg等）の依存関係を解決
-3. 各スクリプトを順次実行（番号順）
+2. 指定されたパッケージ(ffmpeg等)の依存関係を解決
+3. 各スクリプトを順次実行(番号順)
 4. ビルド成果物を `windows/` ディレクトリに出力
 
 ### libfdk-aacの追加
@@ -364,7 +364,7 @@ obs-depsにはデフォルトでlibfdk-aacが含まれていないため、ス�
 
 #### 1. ビットレート上限の変更
 
-**対象コード（OBSBasicSettings.cpp）:**
+**対象コード(OBSBasicSettings.cpp):**
 ```cpp
 // 変更前
 #define MAX_AUDIO_BITRATE 320
@@ -379,7 +379,7 @@ obs-depsにはデフォルトでlibfdk-aacが含まれていないため、ス�
 
 #### 2. 帯域幅設定の追加
 
-**対象コード（obs-libfdk.c）:**
+**対象コード(obs-libfdk.c):**
 ```c
 // 追加されるコード
 CHECK_LIBFDK(aacEncoder_SetParam(enc->fdkhandle, AACENC_AFTERBURNER, 1));
@@ -387,7 +387,7 @@ CHECK_LIBFDK(aacEncoder_SetParam(enc->fdkhandle, AACENC_BANDWIDTH, 20000)); // �
 ```
 
 **効果:**
-- カットオフ周波数を20kHz（20000Hz）に設定
+- カットオフ周波数を20kHz(20000Hz)に設定
 - デフォルトより高い周波数帯域を保持
 - 音楽配信での音質向上
 
@@ -410,7 +410,7 @@ CHECK_LIBFDK(aacEncoder_SetParam(enc->fdkhandle, AACENC_BANDWIDTH, 20000)); // �
 
 ### FDK-AACについて
 
-FDK-AACは**非フリー（non-free）ライセンス**です。
+FDK-AACは**非フリー(non-free)ライセンス**です。
 
 - **ライセンス**: Fraunhofer FDK AAC Codec License
 - **制限事項**:
@@ -423,7 +423,7 @@ FDK-AACは**非フリー（non-free）ライセンス**です。
 このビルドでは `--enable-nonfree` を使用しているため:
 - **GPLライセンス**: GPL v3以降
 - **非フリーコンポーネント**: libfdk-aac
-- **再配布**: 条件付きで可能（ライセンスファイル同梱必須）
+- **再配布**: 条件付きで可能(ライセンスファイル同梱必須)
 
 ### OBS Studioのライセンス
 
@@ -457,7 +457,7 @@ FDK-AACは**非フリー（non-free）ライセンス**です。
 - **OBS Studio**: 32.0.2
 - **obs-deps tag**: 2025-08-23
 - **FDK-AAC**: 2.0.3
-- **FFmpeg**: obs-depsに含まれるバージョン（6.1以降）
+- **FFmpeg**: obs-depsに含まれるバージョン(6.1以降)
 
 ## 貢献
 
@@ -468,9 +468,9 @@ FDK-AACは**非フリー（non-free）ライセンス**です。
 ### Q: ビルドにどれくらい時間がかかりますか？
 
 **A:** 環境によりますが、以下が目安です:
-- STEP 0（MSYS2セットアップ）: 5分
-- STEP 1（obs-deps）: 30分～1時間
-- STEP 2（OBS Studio）: 15分～30分
+- STEP 0(MSYS2セットアップ): 5分
+- STEP 1(obs-deps): 30分～1時間
+- STEP 2(OBS Studio): 15分～30分
 
 ### Q: vcpkgは使用しますか？
 

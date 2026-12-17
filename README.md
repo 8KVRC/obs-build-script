@@ -41,6 +41,7 @@ setup_env.bat
 
 * **PowerShell 7 (pwsh)** が必要です (FFmpeg のビルドに使う obs-deps が要求します)。`setup_env.bat` で入ります。
 * Visual Studio に **「Windows 用 C++ Clang コンパイラ」と「LLVM (clang-cl) ツールセットの MSBuild サポート」** が必要です (AV1 エンコーダー aom のビルドに使います)。`setup_env.bat` で入ります。足りないときは、ビルドの前に止まって知らせます。
+  * 古い OBS (32.x など) は、FFmpeg を Visual Studio 2022 でビルドします。その場合は Visual Studio 2022 にこの 2 つが必要です (`setup_env.bat` は Visual Studio 2026 にだけ入れます)。どの Visual Studio が使われるかは [docs/AAC_AT.md](docs/AAC_AT.md) の「事前の確認」を見てください。
 * **MSYS2・7-Zip・Meson** も必要ですが、無ければビルド中に obs-deps が winget で自動的に入れます。
 * **iTunes (64 ビット、Apple のサイトから入れるデスクトップ版)** を入れてください。aac_at は実行時に iTunes の `CoreAudioToolbox.dll` を読み込みます。
   * Microsoft Store 版の iTunes では動かないという報告があります。
@@ -130,9 +131,15 @@ install.bat -ObsVersion 32.0.2 -SkipAacAt
 
 ## 仕組み (aac_at)
 
+詳しい内容と、ビルドの途中で見つかった問題と対策は [docs/AAC_AT.md](docs/AAC_AT.md) にまとめています。
+
 FFmpeg の `aac_at` は macOS の AudioToolbox を呼ぶエンコーダーです。Windows では iTunes の `CoreAudioToolbox.dll` が同じ API を持っているので、AudioToolboxWrapper (静的ライブラリ) が実行時にこの DLL を読み込んで橋渡しします。
 
 * FFmpeg の `configure` は AudioToolbox を Apple のフレームワークとしてしか探さず、その確認に Objective-C のコンパイルを使います。OBS の FFmpeg は MSVC でビルドするためこの確認が通りません。そこで、ラッパーへの普通の C のリンク確認を代わりに使うよう `configure` を 1 行書き換えています。
 * ラッパーには、複数のスレッドが同時に初めて使うと、2 つ目以降が DLL の読み込みを待たずに失敗する不具合があります (16 スレッド同時で毎回 15 スレッドが失敗)。ビルド時に 1 行直しています。カスタム出力の録画と配信を同時に始めた場合などに効きます。
 * 録画中に aac_at の符号化が失敗しても、OBS はログに警告を出してその音声フレームを捨てるだけで、録画 (映像) は止まりません。
-* ラッパーは `CoreAudioToolbox.dll` を次の順に探します: 通常の DLL 検索パス → `obs64.exe` の隣の `QTfiles64` → `Common Files\Apple\Apple Application Support` → `Program Files\iTunes`
+* ラッパーは `CoreAudioToolbox.dll` を次の順に探します。悪意のある DLL を読まないよう、通常の DLL の探し方 (exe のフォルダ・今いるフォルダ・PATH) は使いません。
+  1. レジストリ (`HKLM\SOFTWARE\Apple Inc.\Apple Application Support` と `HKLM\SOFTWARE\Apple Computer, Inc.\iTunes` の `InstallDir`)
+  2. `Program Files\iTunes` と `Program Files\Common Files\Apple\Apple Application Support`
+  3. `obs64.exe` の隣の `QTfiles64`。ただし、フォルダの中の DLL が 1 つ残らず Apple か Microsoft の正しい署名のときだけ使います
+  * `CoreAudioToolbox.dll` が一緒に読む DLL は、そのフォルダと Windows のシステムのフォルダからだけ読みます。

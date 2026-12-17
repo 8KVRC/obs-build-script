@@ -122,26 +122,29 @@ $CmakeToolsetArgs = @()
 # Check it is installed before the long FFmpeg build, so a missing component is reported early.
 $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $WinPreset = (Get-Content "$ObsDir\CMakePresets.json" -Raw | ConvertFrom-Json).configurePresets | Where-Object { $_.name -eq 'windows-x64' } | Select-Object -First 1
-if ($WinPreset -and $WinPreset.toolset -and (Test-Path $VsWhere)) {
+$VsForGen = $null
+if ($WinPreset -and (Test-Path $VsWhere) -and $WinPreset.generator -match 'Visual Studio (\d+)') {
+    # The preset's generator (e.g. "Visual Studio 17 2022" for OBS 32, "Visual Studio 18 2026" for OBS 33)
+    $GenMajor = [int]$Matches[1]
+    $VsForGen = & $VsWhere -products * -version "[$GenMajor.0,$($GenMajor + 1).0)" -property installationPath | Select-Object -First 1
+    if (-not $VsForGen) {
+        throw "OBS $LatestTag is built with '$($WinPreset.generator)', which is not installed. Install that Visual Studio with 'Desktop development with C++'."
+    }
+    Write-Host "Visual Studio for OBS: $VsForGen"
+}
+if ($WinPreset -and $WinPreset.toolset -and $VsForGen) {
     $ToolsetSpec = if ($WinPreset.toolset -is [string]) { $WinPreset.toolset } else { $WinPreset.toolset.value }
     if ($ToolsetSpec -match 'version=(\d+\.\d+)' ) {
         $ToolVer = $Matches[1]
-        if ($WinPreset.generator -match 'Visual Studio (\d+)') {
-            $GenMajor = [int]$Matches[1]
-            $VsForGen = & $VsWhere -products * -version "[$GenMajor.0,$($GenMajor + 1).0)" -property installationPath | Select-Object -First 1
-            if (-not $VsForGen) {
-                throw "OBS $LatestTag is built with '$($WinPreset.generator)', which is not installed."
-            }
-            # VS 2026 installs an older toolset under its full version (e.g. "14.44.17.14"), but CMake
-            # looks for "14.44". Then pass the full version with -T, which overrides the preset.
-            $FullToolDir = Get-ChildItem -Path "$VsForGen\VC\Auxiliary\Build" -Directory -Filter "$ToolVer.*" -ErrorAction SilentlyContinue |
-                Where-Object { Test-Path "$($_.FullName)\Microsoft.VCToolsVersion.$($_.Name).props" } | Select-Object -First 1
-            if (-not (Test-Path "$VsForGen\VC\Auxiliary\Build\$ToolVer\Microsoft.VCToolsVersion.$ToolVer.props") -and $FullToolDir) {
-                $CmakeToolsetArgs = @("-T", (($ToolsetSpec -split ',')[0] + ",version=" + $FullToolDir.Name))
-                Write-Host "MSVC toolset: $($CmakeToolsetArgs[1])"
-            } elseif (-not (Test-Path "$VsForGen\VC\Auxiliary\Build\$ToolVer\Microsoft.VCToolsVersion.$ToolVer.props")) {
-                throw "OBS $LatestTag needs the MSVC $ToolVer toolset ($ToolsetSpec) in $VsForGen. In Visual Studio Installer > Individual components, add 'MSVC ... C++ x64/x86 build tools (v$ToolVer)' and its 'C++ ATL', or run setup_env.bat."
-            }
+        # VS 2026 installs an older toolset under its full version (e.g. "14.44.17.14"), but CMake
+        # looks for "14.44". Then pass the full version with -T, which overrides the preset.
+        $FullToolDir = Get-ChildItem -Path "$VsForGen\VC\Auxiliary\Build" -Directory -Filter "$ToolVer.*" -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path "$($_.FullName)\Microsoft.VCToolsVersion.$($_.Name).props" } | Select-Object -First 1
+        if (-not (Test-Path "$VsForGen\VC\Auxiliary\Build\$ToolVer\Microsoft.VCToolsVersion.$ToolVer.props") -and $FullToolDir) {
+            $CmakeToolsetArgs = @("-T", (($ToolsetSpec -split ',')[0] + ",version=" + $FullToolDir.Name))
+            Write-Host "MSVC toolset: $($CmakeToolsetArgs[1])"
+        } elseif (-not (Test-Path "$VsForGen\VC\Auxiliary\Build\$ToolVer\Microsoft.VCToolsVersion.$ToolVer.props")) {
+            throw "OBS $LatestTag needs the MSVC $ToolVer toolset ($ToolsetSpec) in $VsForGen. In Visual Studio Installer > Individual components, add 'MSVC ... C++ x64/x86 build tools (v$ToolVer)' and its 'C++ ATL', or run setup_env.bat."
         }
     }
 }
@@ -186,26 +189,6 @@ function Build-FFmpegWithAacAt {
         throw "PowerShell 7 (pwsh) is required to build FFmpeg with aac_at. Run setup_env.bat (or 'winget install Microsoft.PowerShell'), or run with -SkipAacAt."
     }
 
-    # obs-deps builds aom with the clang-cl toolset of the newest Visual Studio.
-    $VsWithClang = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset -property installationPath
-    $VsLatest = & $VsWhere -latest -products * -property installationPath
-    if (-not $VsWithClang -or $VsWithClang -ne $VsLatest) {
-        throw "Visual Studio ($VsLatest) needs 'C++ Clang Compiler for Windows' and 'MSBuild support for LLVM (clang-cl) toolset' to build FFmpeg with aac_at. Add them in Visual Studio Installer (or run setup_env.bat), or run with -SkipAacAt."
-    }
-
-    # obs-deps builds librist with Meson's Visual Studio backend for the newest VS (e.g. vs2026).
-    # An older Meson does not know that backend.
-    $VsVersion = (& $VsWhere -latest -products * -property installationVersion)
-    $VsYear = @{ "17" = "2022"; "18" = "2026" }[($VsVersion -split '\.')[0]]
-    $Meson = Get-Command meson -ErrorAction SilentlyContinue
-    if (-not $Meson) { $Meson = Get-Command "$env:ProgramFiles\Meson\meson.exe" -ErrorAction SilentlyContinue }
-    if ($Meson -and $VsYear) {
-        $MesonHelp = (& $Meson.Source setup --help 2>&1) -join " "
-        if ($MesonHelp -notmatch "vs$VsYear") {
-            throw "Meson $((& $Meson.Source --version) -join '') does not support Visual Studio $VsYear (vs$VsYear backend). Update it ('winget upgrade --id mesonbuild.meson', or run setup_env.bat), or run with -SkipAacAt."
-        }
-    }
-
     # obs-deps finds Visual Studio with the VSSetup module and would otherwise ask
     # an interactive question while installing it.
     Exec-Checked { & $Pwsh.Source -NoProfile -Command "if (-not (Get-Module -ListAvailable VSSetup)) { Install-Module VSSetup -Scope CurrentUser -Force }" } "Failed to install the VSSetup PowerShell module"
@@ -226,6 +209,36 @@ function Build-FFmpegWithAacAt {
     Exec-Checked { git fetch --tags --prune --force } "Failed to fetch obs-deps tags"
     Exec-Checked { git checkout -f $DepsVersion } "Failed to checkout obs-deps $DepsVersion"
     Exec-Checked { git clean -fd -- deps.ffmpeg } "Failed to clean obs-deps scripts"
+
+    # Use the same Visual Studio that obs-deps picks: its Setup-Target.ps1 has the version range
+    # (e.g. [16.0,18.0) = VS 2022 for obs-deps 2025-08-23, [17.0,19.0) = VS 2026 for 2026-10-23).
+    $VsRange = $null
+    $SetupTarget = Get-Content -Raw "$ObsDepsDir\utils.pwsh\Setup-Target.ps1" -ErrorAction SilentlyContinue
+    if ($SetupTarget -match "Select-VSSetupInstance -Version '(\[[\d.]+,[\d.]+\))'") { $VsRange = $Matches[1] }
+    $VsArgs = @('-latest', '-products', '*')
+    if ($VsRange) { $VsArgs += @('-version', $VsRange) }
+    $DepsVs = & $VsWhere @VsArgs -property installationPath
+    $DepsVsVersion = & $VsWhere @VsArgs -property installationVersion
+    if (-not $DepsVs) { throw "obs-deps $DepsVersion needs Visual Studio $VsRange, which is not installed." }
+    $VsYear = @{ "16" = "2019"; "17" = "2022"; "18" = "2026" }[($DepsVsVersion -split '\.')[0]]
+    Write-Host "Visual Studio for obs-deps: $DepsVs ($DepsVsVersion)"
+
+    # obs-deps builds aom with the clang-cl toolset of that Visual Studio.
+    $DepsVsClang = & $VsWhere @VsArgs -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset -property installationPath
+    if ($DepsVsClang -ne $DepsVs) {
+        throw "Visual Studio ($DepsVs) needs 'C++ Clang Compiler for Windows' and 'MSBuild support for LLVM (clang-cl) toolset' to build FFmpeg with aac_at (obs-deps $DepsVersion uses this Visual Studio). Add them in Visual Studio Installer, or run with -SkipAacAt."
+    }
+
+    # obs-deps builds librist with Meson's Visual Studio backend for that Visual Studio (e.g. vs2026).
+    # An older Meson does not know a newer backend.
+    $Meson = Get-Command meson -ErrorAction SilentlyContinue
+    if (-not $Meson) { $Meson = Get-Command "$env:ProgramFiles\Meson\meson.exe" -ErrorAction SilentlyContinue }
+    if ($Meson -and $VsYear) {
+        $MesonHelp = (& $Meson.Source setup --help 2>&1) -join " "
+        if ($MesonHelp -notmatch "vs$VsYear") {
+            throw "Meson $((& $Meson.Source --version) -join '') does not support Visual Studio $VsYear (vs$VsYear backend). Update it ('winget upgrade --id mesonbuild.meson', or run setup_env.bat), or run with -SkipAacAt."
+        }
+    }
 
     # 0) obs-deps puts C:\msys64\usr\bin first in PATH. If MSYS2 has its own git, obs-deps
     #    then looks for patch.exe in "<git>\..\usr\bin" = C:\msys64\usr\usr\bin and fails.
@@ -256,12 +269,33 @@ function Build-FFmpegWithAacAt {
         if ($VpxScript.Contains($CpuDetect) -and -not $VpxScript.Contains("--as=nasm")) {
             $VpxScript = $VpxScript.Replace($CpuDetect, "$CpuDetect`n        `$(if ( `$Target -ne 'arm64' ) { '--as=nasm' })")
         }
-        #    libvpx generates VS 2022 projects (toolset v143). Everything else is built by the newest
-        #    Visual Studio, and the libraries use link-time code generation (/GL), which needs one
-        #    compiler version for all objects (else FFmpeg fails to link: C1047). Use the newest toolset.
+        #    Extra fixes for libvpx, added to its Patch step (or a new Patch step if it has none,
+        #    as in older obs-deps such as 2025-08-23):
+        #    - nasm 3.x writes empty objects for x86_abi_support.asm's ".rodata" with -gcv8 (Debug);
+        #      upstream libvpx fix (backported by obs-deps 2026-10-22): use ".rdata" on win32/win64.
+        #    - libvpx generates VS 2022 projects (toolset v143). The other libraries are built by the
+        #      Visual Studio that obs-deps uses, and they use link-time code generation (/GL), which
+        #      needs one compiler version for all objects (else FFmpeg fails to link: C1047).
+        $VpxPatchCode = ""
+        if (-not $VpxScript.Contains('x86_abi_support')) {
+            $VpxPatchCode += @'
+
+    $AbiFile = Join-Path (Get-Location).ProviderPath 'vpx_ports/x86_abi_support.asm'
+    $AbiText = [System.IO.File]::ReadAllText($AbiFile)
+    if ( ! $AbiText.Contains('section .rdata') ) {
+        $Nl = if ( $AbiText.Contains("`r`n") ) { "`r`n" } else { "`n" }
+        $Old = '%define SECTION_RODATA section .data' + $Nl + '%else'
+        if ( ! $AbiText.Contains($Old) ) { throw 'x86_abi_support.asm: unexpected content' }
+        $New = '%define SECTION_RODATA section .data' + $Nl + '%elifidn __OUTPUT_FORMAT__,win32' + $Nl + '%define SECTION_RODATA section .rdata' + $Nl + '%elif LIBVPX_YASM_WIN64' + $Nl + '%define SECTION_RODATA section .rdata' + $Nl + '%else'
+        [System.IO.File]::WriteAllText($AbiFile, $AbiText.Replace($Old, $New), (New-Object System.Text.UTF8Encoding($false)))
+        Log-Information 'Using .rdata in x86_abi_support.asm (nasm 3.x)'
+    }
+
+'@
+        }
         $VsToolset = @{ "2022" = "v143"; "2026" = "v145" }[$VsYear]
         if ($VsToolset -and $VsToolset -ne "v143" -and -not $VpxScript.Contains("PlatformToolset $VsToolset")) {
-            $ToolsetPatch = @'
+            $VpxPatchCode += (@'
 
     $GenFile = Join-Path (Get-Location).ProviderPath 'build/make/gen_msvs_vcxproj.sh'
     $GenText = [System.IO.File]::ReadAllText($GenFile)
@@ -270,10 +304,17 @@ function Build-FFmpegWithAacAt {
         Log-Information 'Using PlatformToolset __TOOLSET__ for libvpx'
     }
 
-'@
+'@).Replace('__TOOLSET__', $VsToolset)
+        }
+        if ($VpxPatchCode) {
             $VpxScript = $VpxScript -replace "`r`n", "`n"
+            $VpxPatchCode = $VpxPatchCode -replace "`r`n", "`n"
             if ($VpxScript.Contains($PatchAnchor)) {
-                $VpxScript = $VpxScript.Replace($PatchAnchor, $PatchAnchor + (($ToolsetPatch -replace "`r`n", "`n").Replace('__TOOLSET__', $VsToolset)))
+                $VpxScript = $VpxScript.Replace($PatchAnchor, $PatchAnchor + $VpxPatchCode)
+            } elseif ($VpxScript -notmatch '(?m)^function Patch\b') {
+                $VpxScript = $VpxScript.TrimEnd() + "`n`nfunction Patch {`n    Log-Information `"Patch (`${Target})`"`n    Set-Location `"`${Name}-`${Version}`"`n" + $VpxPatchCode + "}`n"
+            } else {
+                throw "Could not add the libvpx fixes to 30-libvpx.ps1 (unexpected Patch step)."
             }
         }
         $NasmAs = "`$(if ( `$Target -ne 'arm64' ) { ' AS=C:/msys64/usr/bin/nasm.exe' })"
@@ -315,9 +356,26 @@ function Patch {
     # (Two outputs using aac_at that start at the same time would otherwise fail.)
     $LoaderFile = Join-Path (Get-Location).ProviderPath 'src/AudioToolboxLoader.c'
     $LoaderText = [System.IO.File]::ReadAllText($LoaderFile)
+    $Changed = $false
     if ( $LoaderText.Contains('while(!preparing) SwitchToThread();') ) {
-        [System.IO.File]::WriteAllText($LoaderFile, $LoaderText.Replace('while(!preparing) SwitchToThread();', 'while(preparing) SwitchToThread();'), (New-Object System.Text.UTF8Encoding($false)))
+        $LoaderText = $LoaderText.Replace('while(!preparing) SwitchToThread();', 'while(preparing) SwitchToThread();')
         Log-Information 'Fixed concurrent lazy load in AudioToolboxLoader.c'
+        $Changed = $true
+    }
+    # Replace LoadTargetLibrary with the secure version (patches/AudioToolboxWrapper/secure-load.c):
+    # registry and Program Files only, QTfiles64 only if every DLL is signed by Apple/Microsoft,
+    # dependencies only from the DLL's folder and System32. Never the normal DLL search order.
+    if ( ! $LoaderText.Contains('AtwLoadFromRegistry') ) {
+        $Start = $LoaderText.IndexOf('static HMODULE LoadTargetLibrary() {')
+        $End = $LoaderText.IndexOf('static void PrepareLazyLoad() {')
+        if ( $Start -lt 0 -or $End -lt $Start ) { throw 'LoadTargetLibrary was not found in AudioToolboxLoader.c' }
+        $Secure = [System.IO.File]::ReadAllText("${PSScriptRoot}/patches/AudioToolboxWrapper/secure-load.c")
+        $LoaderText = $LoaderText.Substring(0, $Start) + $Secure.TrimEnd() + "`n`n" + $LoaderText.Substring($End)
+        Log-Information 'Using secure DLL loading in AudioToolboxLoader.c'
+        $Changed = $true
+    }
+    if ( $Changed ) {
+        [System.IO.File]::WriteAllText($LoaderFile, $LoaderText, (New-Object System.Text.UTF8Encoding($false)))
     }
 }
 
@@ -343,6 +401,133 @@ function Install {
     Invoke-External cmake --install "build_${Target}" --config $Configuration
 }
 '@
+    # Secure DLL loading for the wrapper (used by its Patch step above).
+    $SecureLoad = @'
+/* ---- Secure loading of CoreAudioToolbox.dll (replaces the original LoadTargetLibrary) ----
+ * Looks only in places that cannot be used to plant a DLL:
+ *   1. Registry (HKLM, admin-only): Apple Application Support / iTunes InstallDir
+ *   2. Fixed folders under Program Files (admin-only): iTunes, Common Files\Apple\Apple Application Support
+ *   3. "QTfiles64" (or "QTfiles") next to the executable, but only if EVERY .dll in it has a valid
+ *      Authenticode signature from Apple Inc. or Microsoft Corporation.
+ * The normal DLL search order (exe folder, current folder, PATH) is NOT used.
+ * Dependencies of CoreAudioToolbox.dll are loaded only from its own folder and System32. */
+#include <wintrust.h>
+#include <softpub.h>
+#include <wincrypt.h>
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+
+#define ATW_LOAD_FLAGS (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+#define ATW_PATH_MAX 1024
+
+static BOOL AtwJoin(WCHAR *out, const WCHAR *dir, const WCHAR *name) {
+  int dl = lstrlenW(dir), nl = lstrlenW(name);
+  if (dl == 0 || dl + nl + 2 > ATW_PATH_MAX) return FALSE;
+  lstrcpyW(out, dir);
+  if (out[dl - 1] != L'\\') { out[dl] = L'\\'; out[dl + 1] = 0; }
+  lstrcatW(out, name);
+  return TRUE;
+}
+
+static HMODULE AtwLoadFromDir(const WCHAR *dir) {
+  WCHAR path[ATW_PATH_MAX];
+  if (!AtwJoin(path, dir, LIBNAMEW)) return NULL;
+  if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return NULL;
+  return LoadLibraryExW(path, NULL, ATW_LOAD_FLAGS);
+}
+
+static HMODULE AtwLoadFromRegistry(const WCHAR *subkey) {
+  WCHAR dir[ATW_PATH_MAX];
+  DWORD size = sizeof(dir);
+  /* Native registry view: 64-bit keys for a 64-bit process, 32-bit keys for a 32-bit one. */
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, subkey, L"InstallDir", RRF_RT_REG_SZ, NULL, dir, &size) != ERROR_SUCCESS)
+    return NULL;
+  return AtwLoadFromDir(dir);
+}
+
+static HMODULE AtwLoadFromKnownFolder(int csidl, const WCHAR *sub) {
+  WCHAR base[MAX_PATH], dir[ATW_PATH_MAX];
+  if (FAILED(SHGetFolderPathW(NULL, csidl, NULL, SHGFP_TYPE_CURRENT, base))) return NULL;
+  if (!AtwJoin(dir, base, sub)) return NULL;
+  return AtwLoadFromDir(dir);
+}
+
+/* Valid Authenticode signature whose signer organization (O=) is Apple Inc. or Microsoft Corporation. */
+static BOOL AtwIsTrustedSignedFile(const WCHAR *file) {
+  GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  WINTRUST_FILE_INFO fi;
+  WINTRUST_DATA wd;
+  BOOL ok = FALSE;
+  ZeroMemory(&fi, sizeof(fi));
+  fi.cbStruct = sizeof(fi);
+  fi.pcwszFilePath = file;
+  ZeroMemory(&wd, sizeof(wd));
+  wd.cbStruct = sizeof(wd);
+  wd.dwUIChoice = WTD_UI_NONE;
+  wd.fdwRevocationChecks = WTD_REVOKE_NONE;      /* no network access while OBS starts an output */
+  wd.dwUnionChoice = WTD_CHOICE_FILE;
+  wd.pFile = &fi;
+  wd.dwStateAction = WTD_STATEACTION_VERIFY;
+  wd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+  if (WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wd) == ERROR_SUCCESS) {
+    CRYPT_PROVIDER_DATA *pd = WTHelperProvDataFromStateData(wd.hWVTStateData);
+    CRYPT_PROVIDER_SGNR *sg = pd ? WTHelperGetProvSignerFromChain(pd, 0, FALSE, 0) : NULL;
+    CRYPT_PROVIDER_CERT *pc = sg ? WTHelperGetProvCertFromChain(sg, 0) : NULL;
+    if (pc && pc->pCert) {
+      WCHAR org[256];
+      if (CertGetNameStringW(pc->pCert, CERT_NAME_ATTR_TYPE, 0, (void *)szOID_ORGANIZATION_NAME, org, 256) > 1)
+        ok = lstrcmpW(org, L"Apple Inc.") == 0 || lstrcmpW(org, L"Microsoft Corporation") == 0;
+    }
+  }
+  wd.dwStateAction = WTD_STATEACTION_CLOSE;
+  WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wd);
+  return ok;
+}
+
+/* TRUE only if the folder contains CoreAudioToolbox.dll and every .dll in it is trusted. */
+static BOOL AtwQtFilesTrusted(const WCHAR *dir) {
+  WCHAR pattern[ATW_PATH_MAX], file[ATW_PATH_MAX];
+  WIN32_FIND_DATAW fd;
+  HANDLE h;
+  BOOL all = TRUE, found_lib = FALSE;
+  if (!AtwJoin(pattern, dir, L"*.dll")) return FALSE;
+  h = FindFirstFileW(pattern, &fd);
+  if (h == INVALID_HANDLE_VALUE) return FALSE;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    if (!AtwJoin(file, dir, fd.cFileName) || !AtwIsTrustedSignedFile(file)) { all = FALSE; break; }
+    if (lstrcmpiW(fd.cFileName, LIBNAMEW) == 0) found_lib = TRUE;
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  return all && found_lib;
+}
+
+static HMODULE AtwLoadFromQtFiles(void) {
+  WCHAR exe[ATW_PATH_MAX], dir[ATW_PATH_MAX];
+  DWORD n = GetModuleFileNameW(NULL, exe, ATW_PATH_MAX);
+  if (n == 0 || n >= ATW_PATH_MAX) return NULL;
+  if (!MyPathRemoveFileSpecW(exe)) return NULL;
+  if (!AtwJoin(dir, exe, QTFILES)) return NULL;
+  if (!AtwQtFilesTrusted(dir)) return NULL;
+  return AtwLoadFromDir(dir);
+}
+
+static HMODULE LoadTargetLibrary() {
+  HMODULE hLib;
+  /* 1. Registry (HKLM) */
+  if ((hLib = AtwLoadFromRegistry(L"SOFTWARE\\Apple Inc.\\Apple Application Support"))) return hLib;
+  if ((hLib = AtwLoadFromRegistry(L"SOFTWARE\\Apple Computer, Inc.\\iTunes"))) return hLib;
+  /* 2. Fixed folders under Program Files */
+  if ((hLib = AtwLoadFromKnownFolder(CSIDL_PROGRAM_FILES, L"iTunes"))) return hLib;
+  if ((hLib = AtwLoadFromKnownFolder(CSIDL_PROGRAM_FILES_COMMON, L"Apple\\Apple Application Support"))) return hLib;
+  /* 3. QTfiles64 next to the executable, only if every DLL in it is signed by Apple or Microsoft */
+  return AtwLoadFromQtFiles();
+}
+'@
+    New-Item -ItemType Directory -Force "$ObsDepsDir\deps.ffmpeg\patches\AudioToolboxWrapper" | Out-Null
+    Write-TextLF "$ObsDepsDir\deps.ffmpeg\patches\AudioToolboxWrapper\secure-load.c" $SecureLoad
     Write-TextLF "$ObsDepsDir\deps.ffmpeg\90-audiotoolboxwrapper.ps1" $WrapperScript
 
     # 2) FFmpeg: enable audiotoolbox, and let configure accept the wrapper.
@@ -412,7 +597,7 @@ function Install {
     $Launcher = @"
 Set-Alias -Name cmake -Value '$($CmakeExe -replace "'", "''")' -Scope Global
 $GitAlias
-& '$("$ObsDepsDir\Build-Dependencies.ps1" -replace "'", "''")' -PackageName ffmpeg -Target x64 -Configuration Release
+& '$("$ObsDepsDir\Build-Dependencies.ps1" -replace "'", "''")' -PackageName ffmpeg -Target x64 -Configuration Release -Clean
 if (-not `$?) { exit 1 }
 exit `$LASTEXITCODE
 "@

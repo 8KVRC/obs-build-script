@@ -5,10 +5,10 @@
 
 - 書いた日: 2026-12-18
 - 確かめた環境: Windows 11・Visual Studio 2026 (18.13.1)・OBS 33.0.3・obs-deps `2026-10-23` (FFmpeg 8.1.2)
-- 一部だけ確かめたこと: OBS 32.1.2 (obs-deps `2025-08-23`・Visual Studio 2022)。事前の確認と、libvpx のビルドまで
+- 一部だけ確かめたこと: OBS 32.1.2 (obs-deps `2025-08-23`・Visual Studio 2022)。事前の確認と、libvpx・SVT-AV1・aom のビルドまで
 - 確かめていないこと:
   - OBS を起動して、カスタム出力の音声エンコーダの一覧に `aac_at` が出ること
-  - OBS 32.1.2 の通しビルド (この PC の Visual Studio 2022 に Clang の部品が無いため、aom の前で止まる)
+  - OBS 32.1.2 の通しビルド
   - Visual Studio 2022 が入っていない PC
 
 ---
@@ -143,10 +143,22 @@ libvpx は、Visual Studio のプロジェクトの中で、アセンブラを�
 | 対策 | clang でないときは、その行の前で `__has_include_next(x)` を `0` と定義する |
 | 確認 | 元のヘッダーは VS 2026 で同じエラーになり、直したヘッダーは通る |
 
-### 2-9. 補足: obs-deps の各工程に修正を足すときの注意
+### 2-9. aom が nasm 3.x を受け付けない (古い obs-deps)
 
-obs-deps は、依存ライブラリの場所 (`$Path`) を `librist` のような相対パスで持っていて、修正を足す Patch の工程は、すでにその中に移動しています。
-`Join-Path $Path ...` と書くと存在しない場所を指し、修正が黙って飛ばされます。今いる場所 (`(Get-Location).ProviderPath`) を基準にします。
+| | |
+|---|---|
+| 症状 | aom の設定で `Unsupported nasm: multipass optimization not supported.` |
+| 原因 | 古い obs-deps (`2025-08-23`) の aom 3.12.0 は、nasm の `-Ox` オプションを `nasm -hf` の説明の中に探す。nasm 3.x では `-Ox` は `nasm -hO` の説明に移った |
+| 対策 | aom 本家の修正 (obs-deps は 2025-10-20 に取り込み済み) を、入っていないときだけ同じように当てる: `-Ox` は `nasm -hO` で確かめ、そのあと出力形式の確認のために `nasm -hf` を取り直す |
+| 確認 | 修正後のファイルは、本家のパッチを当てたものと同じになった。obs-deps `2025-08-23`・VS 2022 で aom だけをビルドし直すと成功し、`aom.lib` ができた |
+
+obs-deps の `2025-08-23` から `2026-10-23` までの変更のうち、nasm 3.x のための修正は aom と libvpx (2-6) の 2 つだけでした。
+古い obs-deps のほかのライブラリ (SVT-AV1 など) は、nasm 3.02 でそのままビルドできました。FFmpeg 7.1.1 の `configure` が使う nasm の機能の確かめ方も、nasm 3.02 で通ります。
+
+### 2-10. 補足: obs-deps の各工程に修正を足すときの注意
+
+- obs-deps は、依存ライブラリの場所 (`$Path`) を `librist` のような相対パスで持っていて、修正を足す Patch の工程は、すでにその中に移動しています。`Join-Path $Path ...` と書くと存在しない場所を指し、修正が黙って飛ばされます。今いる場所 (`(Get-Location).ProviderPath`) を基準にします。
+- 修正は、必ず Patch の工程 (ソースの取得の後、設定の前) の最後に足します。古い obs-deps では、libvpx と aom に Patch の工程が無く、aom はパッチを Fixup の工程 (ビルドの後) で当てています。「パッチを当てる行の後ろ」を目印にすると、Fixup に入ってしまい、修正が間に合いません。Patch の工程が無いときは、工程ごと足します。
 
 ---
 

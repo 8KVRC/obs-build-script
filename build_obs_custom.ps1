@@ -175,6 +175,21 @@ function Get-ObsDepsVersion {
     throw "Could not find the obs-deps version used by OBS $LatestTag."
 }
 
+# Adds code to the end of the Patch step of an obs-deps dependency script (the Patch step runs
+# after the source is checked out, before Configure). Adds a Patch step when there is none, with
+# $LocationLine moving into the source folder (older obs-deps has no Patch step for some
+# dependencies, and applies their patches in Fixup, after the build).
+function Add-ObsDepsPatchCode ([string]$ScriptText, [string]$Code, [string]$LocationLine) {
+    $Text = $ScriptText -replace "`r`n", "`n"
+    $Code = $Code -replace "`r`n", "`n"
+    $M = [regex]::Match($Text, '(?ms)^function Patch \{\n.*?^\}\n')
+    if ($M.Success) {
+        $End = $M.Index + $M.Length - 2  # the closing "}" of the Patch step
+        return $Text.Substring(0, $End) + $Code + $Text.Substring($End)
+    }
+    return $Text.TrimEnd() + "`n`nfunction Patch {`n    Log-Information `"Patch (`${Target})`"`n    $LocationLine`n" + $Code + "}`n"
+}
+
 function Write-TextLF ($Path, $Text) {
     $Text = $Text -replace "`r`n", "`n"
     [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
@@ -259,9 +274,6 @@ function Build-FFmpegWithAacAt {
     #    - MSBuild puts PATH into the build step's PATH twice; when the result exceeds 8191
     #      characters cmd.exe ignores PATH entirely and "nasm" is not found.
     #      -> pass the assembler as an absolute path (obs-deps installs MSYS2's nasm there).
-    # End of the "apply obs-deps patches" loop in a dependency's Patch step; extra fixes go after it.
-    $PatchAnchor = "        Safe-Patch @Params`n    }`n"
-
     $VpxScriptPath = "$ObsDepsDir\deps.ffmpeg\30-libvpx.ps1"
     if (Test-Path $VpxScriptPath) {
         $VpxScript = [System.IO.File]::ReadAllText($VpxScriptPath)
@@ -307,15 +319,7 @@ function Build-FFmpegWithAacAt {
 '@).Replace('__TOOLSET__', $VsToolset)
         }
         if ($VpxPatchCode) {
-            $VpxScript = $VpxScript -replace "`r`n", "`n"
-            $VpxPatchCode = $VpxPatchCode -replace "`r`n", "`n"
-            if ($VpxScript.Contains($PatchAnchor)) {
-                $VpxScript = $VpxScript.Replace($PatchAnchor, $PatchAnchor + $VpxPatchCode)
-            } elseif ($VpxScript -notmatch '(?m)^function Patch\b') {
-                $VpxScript = $VpxScript.TrimEnd() + "`n`nfunction Patch {`n    Log-Information `"Patch (`${Target})`"`n    Set-Location `"`${Name}-`${Version}`"`n" + $VpxPatchCode + "}`n"
-            } else {
-                throw "Could not add the libvpx fixes to 30-libvpx.ps1 (unexpected Patch step)."
-            }
+            $VpxScript = Add-ObsDepsPatchCode $VpxScript $VpxPatchCode 'Set-Location "${Name}-${Version}"'
         }
         $NasmAs = "`$(if ( `$Target -ne 'arm64' ) { ' AS=C:/msys64/usr/bin/nasm.exe' })"
         foreach ($MakeCmd in @('"make -j${env:NUMBER_OF_PROCESSORS}"', '"make install"')) {
@@ -324,6 +328,34 @@ function Build-FFmpegWithAacAt {
             }
         }
         Write-TextLF $VpxScriptPath $VpxScript
+    }
+
+    #    aom (older obs-deps such as 2025-08-23, aom 3.12.0) checks for nasm's "-Ox" option in
+    #    "nasm -hf", but nasm 3.x lists it under "nasm -hO": "Unsupported nasm: multipass optimization
+    #    not supported". Apply the upstream aom fix (backported by obs-deps 2025-10-20) when missing.
+    $AomScriptPath = "$ObsDepsDir\deps.ffmpeg\40-aom.ps1"
+    if (Test-Path $AomScriptPath) {
+        $AomScript = [System.IO.File]::ReadAllText($AomScriptPath) -replace "`r`n", "`n"
+        if (-not $AomScript.Contains('fix-cmake-nasm-detection') -and -not $AomScript.Contains('aom_optimization.cmake')) {
+            $AomPatch = @'
+
+    $AomFile = Join-Path (Get-Location).ProviderPath 'build/cmake/aom_optimization.cmake'
+    $AomText = [System.IO.File]::ReadAllText($AomFile)
+    $Pattern = 'COMMAND \$\{CMAKE_ASM_NASM_COMPILER\} -hf(\r?\n)\s*OUTPUT_VARIABLE nasm_helptext\)\r?\n\r?\n  if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)\r?\n[^\n]*\n[^\n]*\n  endif\(\)\r?\n'
+    $M = [regex]::Match($AomText, $Pattern)
+    if ( $M.Success ) {
+        $Nl = $M.Groups[1].Value
+        $Fixed = $M.Value.Replace('-hf' + $Nl, '-hO' + $Nl) + '  execute_process(COMMAND ${CMAKE_ASM_NASM_COMPILER} -hf' + $Nl + '                  OUTPUT_VARIABLE nasm_helptext)' + $Nl
+        $AomText = $AomText.Substring(0, $M.Index) + $Fixed + $AomText.Substring($M.Index + $M.Length)
+        [System.IO.File]::WriteAllText($AomFile, $AomText, (New-Object System.Text.UTF8Encoding($false)))
+        Log-Information 'Fixed nasm detection in aom_optimization.cmake (nasm 3.x)'
+    } elseif ( ! $AomText.Contains('${CMAKE_ASM_NASM_COMPILER} -hO') ) {
+        throw 'aom_optimization.cmake: the nasm check was not found'
+    }
+
+'@
+            Write-TextLF $AomScriptPath (Add-ObsDepsPatchCode $AomScript $AomPatch 'Set-Location $Path')
+        }
     }
 
     # 1) Build step for AudioToolboxWrapper (static lib + AudioToolbox headers)
@@ -540,7 +572,6 @@ static HMODULE LoadTargetLibrary() {
     if (-not $FFmpegScript.Contains($GplOption)) { throw "Could not find $GplOption in 99-ffmpeg.ps1." }
     $FFmpegScript = $FFmpegScript.Replace($GplOption, "$GplOption`n        `$(if ( `$Target -eq 'x64' ) { '--enable-audiotoolbox' })")
 
-    $PatchAnchor = "        Safe-Patch @Params`n    }`n"
     $ConfigurePatch = @'
 
     # $Path is relative (e.g. "FFmpeg"); Patch has already done Set-Location $Path.
@@ -555,10 +586,7 @@ static HMODULE LoadTargetLibrary() {
     }
 
 '@
-    $FFmpegScript = $FFmpegScript -replace "`r`n", "`n"
-    if (-not $FFmpegScript.Contains($PatchAnchor)) { throw "Could not find the Patch step in 99-ffmpeg.ps1." }
-    $FFmpegScript = $FFmpegScript.Replace($PatchAnchor, $PatchAnchor + ($ConfigurePatch -replace "`r`n", "`n"))
-    Write-TextLF $FFmpegScriptPath $FFmpegScript
+    Write-TextLF $FFmpegScriptPath (Add-ObsDepsPatchCode $FFmpegScript $ConfigurePatch 'Set-Location $Path')
 
     # 2b) librist: its MSVC stdatomic.h shim uses "__has_include_next" in an #if. Older MSVC only
     #     warned; the VS 2026 compiler rejects it (C7780). Define it as 0 when not using clang.
@@ -580,8 +608,8 @@ static HMODULE LoadTargetLibrary() {
 
 '@
         $RistScript = [System.IO.File]::ReadAllText($RistScriptPath) -replace "`r`n", "`n"
-        if ($RistScript.Contains($PatchAnchor) -and -not $RistScript.Contains('stdatomic.h')) {
-            Write-TextLF $RistScriptPath $RistScript.Replace($PatchAnchor, $PatchAnchor + ($RistPatch -replace "`r`n", "`n"))
+        if (-not $RistScript.Contains('stdatomic.h')) {
+            Write-TextLF $RistScriptPath (Add-ObsDepsPatchCode $RistScript $RistPatch 'Set-Location $Path')
         }
     }
 

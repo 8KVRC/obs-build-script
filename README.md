@@ -1,502 +1,138 @@
-# FFmpeg + OBS Studio ビルドスクリプト
+# カスタムビルド ポータブル OBS Studio 自動構築スクリプト
 
-Windows環境でFDK-AAC対応のFFmpegとOBS Studioをソースからビルドするためのスクリプト集です。
+このツールは、fdk-aacのコンパイルから「576kbps上限解放」「20kHzカットオフ適用」、さらに各種プラグインの同梱やポータブル化までを**1クリックで全自動構築**するスクリプトです。
+カスタム出力 (FFmpeg) で Apple の AAC エンコーダー (`aac_at`) も使えるようにします。
+
+> 以前の「obs-deps で FFmpeg をビルド → OBS をビルド」する 2 段階のスクリプトは [`legacy/`](legacy/) に残しています。
 
 ## 概要
 
-このプロジェクトは、MSVC環境でゼロからFFmpeg(FDK-AAC有効化)とOBS Studioをビルドするための2つのPowerShellスクリプトを提供します。
+以下の作業を自動で行います。
 
-### 主な特徴
+1. **fdk-aac の自動ビルド**
+2. **OBS Studio ソースコードの取得とパッチ適用**
+   * 取得するバージョンは指定できます (省略時は最新の安定版)
+   * オーディオビットレート上限を `576kbps` に解放
+   * fdk-aac の帯域制限を `20000Hz` に拡張
+3. **aac_at 入り FFmpeg のビルド** (カスタム出力用、省略可)
+   * その OBS が使う obs-deps と同じ版で FFmpeg を作り直し、[AudioToolboxWrapper](https://github.com/maz-1/AudioToolboxWrapper) を組み込みます
+4. **OBS Studio の自動ビルド**
+5. **ポータブル環境の構築**
+   * 必要なランタイム（VC++、GStreamerなど）の自動収集と配置
+   * 3. で作った FFmpeg の DLL を、OBS に同梱される FFmpeg と差し替え
+   * 外部プラグインの自動ダウンロードと配置 (Spout2, DistroAV, GStreamer)
+   * ローカルZIPからの追加プラグイン自動抽出
+6. **専用ランチャー・ショートカットの生成**
 
-- **FDK-AAC対応**: 高品質なAACエンコーディング(最大576kbps、カットオフ20kHz)
-- **MSVC環境**: Visual Studio 2022のコンパイラを使用
-- **obs-deps統合**: OBS公式の依存関係ビルドシステムを活用
-- **完全自動化**: 環境チェックから依存関係のビルド、OBSのパッチ適用まで自動化
+## 事前準備（初回のみ）
 
-## 前提条件
+このスクリプトを実行するには、Visual Studio などの開発環境が必要です。
+環境が構築されていない場合は、管理者権限でコマンドプロンプトを開き、以下のコマンドを実行してください。
 
-### 必須ツール
-
-1. **Visual Studio 2022**
-   - C++デスクトップ開発ワークロード
-   - CMakeコンポーネント
-   - ダウンロード: https://visualstudio.microsoft.com/
-
-2. **MSYS2**
-   - FFmpegのビルドに必要
-   - インストール: https://www.msys2.org/
-   - デフォルトインストール先: `C:\msys64`
-
-3. **Git**
-   - ソースコードの取得に必要
-   - ダウンロード: https://git-scm.com/download/win
-
-4. **PowerShell 5.1以上**
-   - Windows 10/11には標準搭載
-   - PowerShell Core (pwsh) 7以降を推奨
-
-### 推奨環境
-
-- Windows 10/11 (64bit)
-- メモリ: 16GB以上
-- ディスク空き容量: 20GB以上
-- CPU: マルチコア推奨(ビルドに30分～1時間程度)
-
-## ビルド手順
-
-### STEP 1: obs-depsのビルド(FFmpeg依存関係)
-
-OBS公式のobs-depsリポジトリを使用して、FFmpegとその依存関係をビルドします。
-
-```powershell
-.\build-scripts\01-build-obs-deps.ps1
+```cmd
+setup_env.bat
 ```
 
-#### パラメータ(オプション)
+`setup_env.bat` は Visual Studio、GStreamer、NDI ランタイム、PowerShell 7、Meson を入れます。
 
-```powershell
-# デフォルト設定
-.\build-scripts\01-build-obs-deps.ps1 -WorkDir "C:\temp" -Target x64 -Configuration Release
+* OBS は、版ごとに決まった MSVC のツールセットでビルドします (例: OBS 33.0.3 は Visual Studio 2026 の中の「MSVC v143 ビルド ツール (v14.44)」)。足りないときは、時間のかかるビルドを始める前に止まって、入れるべき部品を表示します。`setup_env.bat` は OBS 33.0.3 に必要な部品を入れます。
 
-# クリーンビルド
-.\build-scripts\01-build-obs-deps.ps1 -Clean
+### aac_at を使う場合
 
-# ARM64向けビルド
-.\build-scripts\01-build-obs-deps.ps1 -Target arm64
+* **PowerShell 7 (pwsh)** が必要です (FFmpeg のビルドに使う obs-deps が要求します)。`setup_env.bat` で入ります。
+* Visual Studio に **「Windows 用 C++ Clang コンパイラ」と「LLVM (clang-cl) ツールセットの MSBuild サポート」** が必要です (AV1 エンコーダー aom のビルドに使います)。`setup_env.bat` で入ります。足りないときは、ビルドの前に止まって知らせます。
+* **MSYS2・7-Zip・Meson** も必要ですが、無ければビルド中に obs-deps が winget で自動的に入れます。
+* **iTunes (64 ビット、Apple のサイトから入れるデスクトップ版)** を入れてください。aac_at は実行時に iTunes の `CoreAudioToolbox.dll` を読み込みます。
+  * Microsoft Store 版の iTunes では動かないという報告があります。
+  * iTunes が無くても OBS は起動しますが、aac_at でのエンコードは失敗します。
+  * Apple の DLL は再配布できないため、このスクリプトは DLL を同梱しません。
+
+aac_at が要らない場合は `-SkipAacAt` を付けると、この工程を丸ごと飛ばします (OBS 公式と同じ FFmpeg のままになります)。
+
+## インストール手順
+
+1. 任意の作業フォルダを作成し、本スクリプト群を展開します。
+2. 追加したいプラグインの ZIP ファイルがあれば、同じ作業フォルダに配置します。
+3. **`install.bat`** をダブルクリックして実行します。
+4. 黒い画面（PowerShell）が開き、自動でビルドが開始されます。完了までしばらくお待ちください。
+   * aac_at 入り FFmpeg のビルドがあるため、初回は 1 時間以上かかることがあります。
+
+### オプション
+
+コマンドプロンプトから `install.bat` に引数を付けて実行すると、動作を変えられます。
+
+| オプション | 内容 |
+|---|---|
+| `-ObsVersion <タグ>` | 取得する OBS Studio のバージョン (Git のタグ) を指定します。例: `32.0.2`。省略時は最新の安定版 (beta / rc を除く) |
+| `-SkipAacAt` | aac_at 入り FFmpeg のビルドを省きます |
+
+```cmd
+install.bat -ObsVersion 32.0.2
+install.bat -SkipAacAt
+install.bat -ObsVersion 32.0.2 -SkipAacAt
 ```
 
-- `-WorkDir`: 作業ディレクトリ(デフォルト: `C:\temp`)
-- `-Target`: ターゲットアーキテクチャ(`x64`, `arm64`)
-- `-Configuration`: ビルド構成(`Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`)
-- `-Clean`: クリーンビルドを実行
+* 存在しないタグを指定すると、最近のタグの一覧を表示して止まります。
+* aac_at 用の FFmpeg は、指定した版の OBS が使う obs-deps の版 (`CMakePresets.json` に書かれている版) に自動で合わせます。
+* `cmake --preset windows-x64` を使うため、プリセットの無い古い版はビルドできません。動作を確かめているのは最新版だけです。
 
-#### 主な処理内容
+## 起動方法
 
-1. **obs-depsのクローン**
-   - タグ `2025-08-23` をチェックアウト
-   - LF改行コード設定(パッチ適用のため)
+ビルドが完了すると、作業フォルダに **`OBS Studio (Portable).lnk`** が作成されます。
+今後はこのショートカットから起動することで、カスタマイズ済みのポータブル OBS が利用できます。
 
-2. **libfdk-aacスクリプトの追加**
-   - `deps.ffmpeg/35-libfdk-aac.ps1` を自動生成
-   - FDK-AAC v2.0.3 をビルド
+## aac_at の使い方 (カスタム出力)
 
-3. **FFmpegスクリプトの修正**
-   - `deps.ffmpeg/99-ffmpeg.ps1` に以下を追加:
-     - `--enable-nonfree`
-     - `--enable-libfdk-aac`
+1. **設定** → **出力** → 出力モードを **詳細** にする
+2. **録画** タブの **種別** で **カスタム出力 (FFmpeg)** を選ぶ
+3. **音声エンコーダ** で **aac_at** を選ぶ
+4. **音声ビットレート** を指定する (Apple AAC はステレオで 320kbps 程度が上限です)
+5. 必要なら **音声エンコーダ設定** に `key=value` 形式でオプションを書く
 
-4. **Build-Dependencies.ps1の修正**
-   - libfdk-aacを削除対象から除外
-   - 以下のファイルを保護:
-     - `lib/fdk-aac.lib`
-     - `lib/libfdk-aac.lib`
-     - `lib/cmake/fdk-aac/`
-     - `lib/pkgconfig/fdk-aac.pc`
+| オプション | 値 | 内容 |
+|---|---|---|
+| `aac_at_mode` | `cbr` / `abr` / `cvbr` / `vbr` | ビットレートの制御方式 (既定は CBR) |
+| `aac_at_quality` | `0`〜`2` | 符号化の手間 (速さと品質の兼ね合い) |
 
-5. **依存関係のビルド**
-   - x264, opus, vpx, SVT-AV1などの動画/音声コーデック
-   - libfdk-aac(高品質AACエンコーダー)
-   - FFmpeg(上記すべてのコーデックを有効化)
+例: `aac_at_mode=cvbr aac_at_quality=2`
 
-#### ビルド成果物
+## フォルダ構成
 
-- 出力先: `C:\temp\obs-deps\windows\obs-ffmpeg-{version}-{target}`
-- 内容:
-  - `bin/`: FFmpegのDLLファイル(avcodec, avformat, avutil等)
-  - `lib/`: インポートライブラリ(.lib)
-  - `include/`: ヘッダーファイル
-
-#### 所要時間
-
-- 初回ビルド: 30分～1時間
-- 2回目以降: キャッシュ活用で短縮
-
-### STEP 2: OBS Studioのビルド
-
-obs-depsでビルドした依存関係を使用して、OBS Studioをビルドします。
-
-```powershell
-.\build-scripts\02-build-all-msvc.ps1
+```text
+作業フォルダ
+ ├── install.bat                 # 実行用バッチファイル
+ ├── build_obs_custom.ps1        # メインビルドスクリプト
+ ├── setup_env.bat               # 開発環境自動構築バッチ
+ ├── legacy\                     # 以前の 2 段階ビルドスクリプト (バックアップ)
+ └── (任意のZIPファイル).zip     # 追加したいプラグインのZIP
 ```
 
-#### パラメータ(オプション)
+ビルド中に、作業フォルダに次のフォルダが作られます。
 
-```powershell
-# デフォルト設定
-.\build-scripts\02-build-all-msvc.ps1 -WorkDir "C:\temp" -InstallPrefix "C:\obs-build-deps"
-
-# カスタムパス
-.\build-scripts\02-build-all-msvc.ps1 -WorkDir "D:\build" -InstallPrefix "D:\obs-deps"
+```text
+ ├── fdk-aac\ / fdk-aac-install\ # fdk-aac のソースとビルド結果
+ ├── obs-studio\                 # OBS Studio のソースとビルド結果 (build_x64\rundir\Release)
+ ├── obs-deps\                   # aac_at 入り FFmpeg のビルド (windows\obs-ffmpeg-x64)
+ └── plugins_temp\               # プラグインの一時展開先
 ```
 
-- `-WorkDir`: 作業ディレクトリ(デフォルト: `C:\temp`)
-- `-InstallPrefix`: 依存関係のインストール先(デフォルト: `C:\obs-build-deps`)
-- `-ObsDepsPath`: obs-depsのパス(自動検出されます)
+## 注意事項
 
-#### 主な処理内容
+* スクリプトの実行中、一時的にファイルが作成・削除されることがあります。
+* ローカルに追加するプラグインの ZIP 内部構造によっては、手動でリパッケージが必要な場合があります（例：Inno Setup形式などのインストーラーを含む場合）。
+* 上記の場合、data、obs-plugins等のフォルダを一括で ZIP 形式で圧縮し、作業フォルダに任意のZIPファイルとして格納してから作業を開始してください。
+* 作業フォルダ直下のサブフォルダは追加プラグインとして読み込まれます。上のフォルダ構成にあるもの以外のフォルダを置かないでください。
 
-1. **環境チェック**
-   - Visual Studio 2022の検出
-   - CMakeの検出(VS付属版を優先)
-   - Ninjaビルドシステムの検出
-   - Gitの確認
-   - MSYS2の確認
+## ライセンスと配布について (法律の助言ではありません)
 
-2. **obs-deps依存関係の統合**
-   - obs-depsのビルド成果物を検出
-   - 必要なファイル(bin, lib, include)をコピー
-   - libfdk-aacの存在を確認
+* **fdk-aac** は非フリーのライセンスです。ビルドしたものの再配布には注意してください。
+* **aac_at** は iTunes の Apple の DLL を実行時に読み込みます。DLL は同梱していません。GPL の FFmpeg と、OS の一部ではない Apple の DLL を組み合わせたものになるため、**aac_at 入りのビルドは個人で使う範囲にとどめ、再配布しないでください。**
 
-3. **OBS Studioのクローン**
-   - バージョン `32.0.2` をチェックアウト
-   - サブモジュールを再帰的に更新
+## 仕組み (aac_at)
 
-4. **ソースコードへのパッチ適用**
-   
-   **a) ビットレート上限の変更(320kbps → 576kbps)**
-   - 対象ファイル:
-     - `frontend/settings/OBSBasicSettings.cpp`
-     - `UI/window-basic-settings.cpp`
-   - FDK-AACの最大ビットレートを576kbpsに引き上げ
+FFmpeg の `aac_at` は macOS の AudioToolbox を呼ぶエンコーダーです。Windows では iTunes の `CoreAudioToolbox.dll` が同じ API を持っているので、AudioToolboxWrapper (静的ライブラリ) が実行時にこの DLL を読み込んで橋渡しします。
 
-   **b) 帯域幅設定の追加(カットオフ20kHz)**
-   - 対象ファイル: `plugins/obs-libfdk/obs-libfdk.c`
-   - `AACENC_BANDWIDTH` パラメータを追加
-   - 音質向上のため高周波数帯域を保持
-
-5. **CMake設定**
-   - Visual Studio 2022ジェネレーター使用
-   - カスタムFFmpegパスを明示的に指定
-   - FDK-AACを有効化(`-DENABLE_LIBFDK=ON`)
-   - 以下のFFmpegライブラリを指定:
-     - avcodec, avformat, avutil
-     - avdevice, avfilter
-     - swresample, swscale
-
-6. **MSBuildでビルド**
-   - Release構成でビルド
-   - 並列ビルドを有効化(`-maxcpucount`)
-   - カスタムFFmpegのDLLを実行ディレクトリにコピー
-
-#### ビルド成果物
-
-- 実行ファイル: `C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\obs64.exe`
-- プラグイン: 同じディレクトリ内
-- FFmpeg DLL: カスタムビルドのFFmpegライブラリ(FDK-AAC有効化)
-
-## 使用方法
-
-### OBS Studioの起動
-
-```powershell
-C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\obs64.exe
-```
-
-### FDK-AACの設定
-
-1. OBS Studioを起動
-2. **設定** → **出力** → **詳細**
-3. **音声エンコーダ**タブで「**libfdk AAC**」を選択
-4. **ビットレート**で「**576**」を選択(最大値)
-5. 設定を保存
-
-### 音質の違い
-
-- **標準AAC(128kbps)**: 一般的な配信品質
-- **CoreAudio AAC(320kbps)**: 一般的な高品質
-- **FDK-AAC(576kbps)**: 最高品質(このビルドの最大値)
-  - カットオフ周波数20kHz
-  - 音楽配信やアーカイブに最適
-
-## トラブルシューティング
-
-### MSYS2が見つからない
-
-```
-エラー: MSYS2が見つかりません
-```
-
-**解決策:**
-1. https://www.msys2.org/ からMSYS2をダウンロード
-2. デフォルト設定(`C:\msys64`)でインストール
-3. スクリプトを再実行
-
-### Visual Studio 2022が見つからない
-
-```
-エラー: Visual Studio 2022が見つかりません
-```
-
-**解決策:**
-1. Visual Studio Installerを起動
-2. 「C++によるデスクトップ開発」ワークロードをインストール
-3. 「CMake ツール」コンポーネントを追加
-4. スクリプトを再実行
-
-### obs-depsのビルドに失敗
-
-```
-エラー: obs-depsのビルドに失敗しました
-```
-
-**解決策:**
-1. PowerShell Core (pwsh) 7以降を使用
-   ```powershell
-   winget install Microsoft.PowerShell
-   ```
-2. `-Clean` オプションでクリーンビルド
-   ```powershell
-   .\build-scripts\01-build-obs-deps.ps1 -Clean
-   ```
-3. ディスク容量を確認(20GB以上必要)
-
-### CMakeの設定に失敗
-
-```
-エラー: CMake configuration failed
-```
-
-**解決策:**
-1. 古いビルドディレクトリを削除
-   ```powershell
-   Remove-Item C:\temp\obs-studio\build_x64 -Recurse -Force
-   ```
-2. obs-depsが正しくビルドされているか確認
-   ```powershell
-   Test-Path C:\temp\obs-deps\windows\obs-ffmpeg-*\bin\avcodec*.dll
-   ```
-3. スクリプトを再実行
-
-### FFmpeg DLLが見つからない
-
-```
-警告: FFmpeg の DLL が見つかりませんでした
-```
-
-**解決策:**
-1. obs-depsを再ビルド
-   ```powershell
-   .\build-scripts\01-build-obs-deps.ps1 -Clean
-   ```
-2. ビルド成果物の場所を確認
-   ```powershell
-   Get-ChildItem C:\temp\obs-deps\windows\obs-ffmpeg-*\bin\av*.dll
-   ```
-
-### OBS起動時にDLLエラー
-
-```
-エラー: avcodec-XX.dll が見つかりません
-```
-
-**解決策:**
-1. FFmpeg DLLが正しくコピーされているか確認
-   ```powershell
-   Get-ChildItem C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\av*.dll
-   ```
-2. 不足している場合は手動でコピー
-   ```powershell
-   Copy-Item C:\temp\obs-deps\windows\obs-ffmpeg-*\bin\*.dll `
-             C:\temp\obs-studio\build_x64\rundir\Release\bin\64bit\
-   ```
-
-## ディレクトリ構造
-
-```
-C:\temp\
-├── obs-deps\                    # obs-depsリポジトリ
-│   ├── deps.ffmpeg\             # FFmpeg依存関係スクリプト
-│   │   ├── 35-libfdk-aac.ps1   # 追加されるスクリプト
-│   │   └── 99-ffmpeg.ps1       # 修正されるスクリプト
-│   └── windows\                 # ビルド成果物
-│       └── obs-ffmpeg-*/        # FFmpeg DLL/lib/include
-│
-├── obs-studio\                  # OBS Studioリポジトリ
-│   ├── build_x64\               # ビルドディレクトリ
-│   │   └── rundir\Release\bin\64bit\  # 実行ファイル
-│   └── plugins\obs-libfdk\      # FDK-AACプラグイン
-│
-└── vs-env.bat                   # Visual Studio環境設定
-
-C:\obs-build-deps\               # 統合された依存関係
-├── bin\                         # DLLファイル
-├── lib\                         # インポートライブラリ
-└── include\                     # ヘッダーファイル
-```
-
-## 技術詳細
-
-### obs-depsの仕組み
-
-obs-depsは、OBS Studioの依存関係を統一的にビルドするための公式ツールです。
-
-**特徴:**
-- 各依存関係ごとにPowerShellスクリプト(`XX-libname.ps1`)を用意
-- CMakeベースのビルドシステム
-- Windows, macOS, Linuxに対応
-- バージョン管理が容易(Gitタグで固定)
-
-**ビルドプロセス:**
-1. `Build-Dependencies.ps1` を実行
-2. 指定されたパッケージ(ffmpeg等)の依存関係を解決
-3. 各スクリプトを順次実行(番号順)
-4. ビルド成果物を `windows/` ディレクトリに出力
-
-### libfdk-aacの追加
-
-obs-depsにはデフォルトでlibfdk-aacが含まれていないため、スクリプトで追加します。
-
-**`35-libfdk-aac.ps1` の内容:**
-- リポジトリ: https://github.com/mstorsjo/fdk-aac
-- バージョン: 2.0.3
-- ビルド方法: CMake
-- ターゲット: x64, arm64
-- ビルドオプション:
-  - `BUILD_SHARED_LIBS=OFF` (静的リンク)
-  - `BUILD_PROGRAMS=OFF` (ツール不要)
-
-**FFmpegとの統合:**
-- `99-ffmpeg.ps1` に以下のフラグを追加:
-  - `--enable-nonfree`: 非フリーコーデックを有効化
-  - `--enable-libfdk-aac`: libfdk-aacを使用
-
-### OBS Studioのパッチ
-
-#### 1. ビットレート上限の変更
-
-**対象コード(OBSBasicSettings.cpp):**
-```cpp
-// 変更前
-#define MAX_AUDIO_BITRATE 320
-
-// 変更後
-#define MAX_AUDIO_BITRATE 576
-```
-
-**効果:**
-- UIで選択可能な最大ビットレートが576kbpsに
-- FDK-AACの性能を最大限に活用
-
-#### 2. 帯域幅設定の追加
-
-**対象コード(obs-libfdk.c):**
-```c
-// 追加されるコード
-CHECK_LIBFDK(aacEncoder_SetParam(enc->fdkhandle, AACENC_AFTERBURNER, 1));
-CHECK_LIBFDK(aacEncoder_SetParam(enc->fdkhandle, AACENC_BANDWIDTH, 20000)); // 追加
-```
-
-**効果:**
-- カットオフ周波数を20kHz(20000Hz)に設定
-- デフォルトより高い周波数帯域を保持
-- 音楽配信での音質向上
-
-### CMakeオプションの詳細
-
-```powershell
--G "Visual Studio 17 2022"           # VS2022ジェネレーター
--A x64                               # 64bitビルド
--DCMAKE_BUILD_TYPE=Release           # Releaseビルド
--DCMAKE_PREFIX_PATH=$ffmpegInstall   # FFmpegの場所
--DENABLE_LIBFDK=ON                   # FDK-AACを有効化
--DLibfdk_INCLUDE_DIR=...             # FDK-AACヘッダー
--DLibfdk_LIBRARY=...                 # FDK-AACライブラリ
--DENABLE_BROWSER=OFF                 # ブラウザ機能は無効
--DENABLE_WEBSOCKET=ON                # WebSocket機能は有効
--DENABLE_VLC=OFF                     # VLC機能は無効
-```
-
-## ライセンスと注意事項
-
-### FDK-AACについて
-
-FDK-AACは**非フリー(non-free)ライセンス**です。
-
-- **ライセンス**: Fraunhofer FDK AAC Codec License
-- **制限事項**:
-  - 商用利用には制限がある場合があります
-  - 再配布する場合はライセンス条件を確認してください
-  - 個人使用は問題ありません
-
-### FFmpegのライセンス
-
-このビルドでは `--enable-nonfree` を使用しているため:
-- **GPLライセンス**: GPL v3以降
-- **非フリーコンポーネント**: libfdk-aac
-- **再配布**: 条件付きで可能(ライセンスファイル同梱必須)
-
-### OBS Studioのライセンス
-
-- **ライセンス**: GPL v2
-- **プラグイン**: 各プラグインのライセンスに従う
-
-## 参考リンク
-
-### 公式リポジトリ
-
-- [OBS Studio](https://github.com/obsproject/obs-studio)
-- [obs-deps](https://github.com/obsproject/obs-deps)
-- [FFmpeg](https://github.com/FFmpeg/FFmpeg)
-- [FDK-AAC](https://github.com/mstorsjo/fdk-aac)
-
-### ドキュメント
-
-- [OBS Studio Build Instructions](https://github.com/obsproject/obs-studio/wiki/Build-Instructions-For-Windows)
-- [obs-deps Wiki](https://github.com/obsproject/obs-deps/wiki)
-- [FFmpeg Compilation Guide](https://trac.ffmpeg.org/wiki/CompilationGuide)
-
-### ツール
-
-- [Visual Studio 2022](https://visualstudio.microsoft.com/)
-- [MSYS2](https://www.msys2.org/)
-- [Git for Windows](https://git-scm.com/download/win)
-- [CMake](https://cmake.org/)
-
-## バージョン情報
-
-- **OBS Studio**: 32.0.2
-- **obs-deps tag**: 2025-08-23
-- **FDK-AAC**: 2.0.3
-- **FFmpeg**: obs-depsに含まれるバージョン(6.1以降)
-
-## 貢献
-
-バグ報告や改善提案は歓迎します。
-
-## FAQ
-
-### Q: ビルドにどれくらい時間がかかりますか？
-
-**A:** 環境によりますが、以下が目安です:
-- STEP 0(MSYS2セットアップ): 5分
-- STEP 1(obs-deps): 30分～1時間
-- STEP 2(OBS Studio): 15分～30分
-
-### Q: vcpkgは使用しますか？
-
-**A:** いいえ、このスクリプトはvcpkgを使用せず、obs-depsですべての依存関係をビルドします。
-
-### Q: 既存のOBSインストールに影響しますか？
-
-**A:** いいえ、このビルドは独立したディレクトリに作成されます。既存のインストールには影響しません。
-
-### Q: ARM64ビルドは可能ですか？
-
-**A:** はい、`-Target arm64` オプションを指定することでARM64向けにビルドできます。
-
-### Q: デバッグビルドは作成できますか？
-
-**A:** はい、`-Configuration Debug` オプションを指定することでデバッグビルドを作成できます。
-
-### Q: 他のバージョンのOBSをビルドできますか？
-
-**A:** はい、`02-build-all-msvc.ps1` 内の `git checkout` コマンドを変更することで、任意のバージョンやタグをビルドできます。
-
-### Q: ビルドしたOBSを配布できますか？
-
-**A:** FDK-AACを含むため、ライセンス条件を確認してください。商用配布には制限がある場合があります。
-
----
-
-**作成日**: 2025年11月5日
-**スクリプトバージョン**: 1.0
+* FFmpeg の `configure` は AudioToolbox を Apple のフレームワークとしてしか探さず、その確認に Objective-C のコンパイルを使います。OBS の FFmpeg は MSVC でビルドするためこの確認が通りません。そこで、ラッパーへの普通の C のリンク確認を代わりに使うよう `configure` を 1 行書き換えています。
+* ラッパーには、複数のスレッドが同時に初めて使うと、2 つ目以降が DLL の読み込みを待たずに失敗する不具合があります (16 スレッド同時で毎回 15 スレッドが失敗)。ビルド時に 1 行直しています。カスタム出力の録画と配信を同時に始めた場合などに効きます。
+* 録画中に aac_at の符号化が失敗しても、OBS はログに警告を出してその音声フレームを捨てるだけで、録画 (映像) は止まりません。
+* ラッパーは `CoreAudioToolbox.dll` を次の順に探します: 通常の DLL 検索パス → `obs64.exe` の隣の `QTfiles64` → `Common Files\Apple\Apple Application Support` → `Program Files\iTunes`

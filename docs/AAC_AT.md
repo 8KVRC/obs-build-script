@@ -4,11 +4,11 @@
 その途中で見つかった問題と対策をまとめたものです。
 
 - 書いた日: 2026-12-18
-- 確かめた環境: Windows 11・Visual Studio 2026 (18.13.1)・OBS 33.0.3・obs-deps `2026-10-23` (FFmpeg 8.1.2)
-- 一部だけ確かめたこと: OBS 32.1.2 (obs-deps `2025-08-23`・Visual Studio 2022)。事前の確認と、libvpx・SVT-AV1・aom のビルドまで
+- 確かめた環境 (Windows 11):
+  - OBS 33.0.3・obs-deps `2026-10-23` (FFmpeg 8.1.2)・Visual Studio 2026 (18.13.1)
+  - OBS 32.1.2・obs-deps `2025-08-23` (FFmpeg 7.1.1)・Visual Studio 2022 (17.14)
+  - どちらも、通しビルドが成功し、OBS のカスタム出力の音声エンコーダの一覧に `aac_at` が出て、録画できた
 - 確かめていないこと:
-  - OBS を起動して、カスタム出力の音声エンコーダの一覧に `aac_at` が出ること
-  - OBS 32.1.2 の通しビルド
   - Visual Studio 2022 が入っていない PC
 
 ---

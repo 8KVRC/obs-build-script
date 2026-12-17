@@ -75,7 +75,7 @@ install.bat -ObsVersion 32.0.2 -SkipAacAt
 
 * 存在しないタグを指定すると、最近のタグの一覧を表示して止まります。
 * aac_at 用の FFmpeg は、指定した版の OBS が使う obs-deps の版 (`CMakePresets.json` に書かれている版) に自動で合わせます。
-* `cmake --preset windows-x64` を使うため、プリセットの無い古い版はビルドできません。動作を確かめているのは最新版だけです。
+* `cmake --preset windows-x64` を使うため、プリセットの無い古い版はビルドできません。動作を確かめているのは 33.0.3 と 32.1.2 です (どちらも aac_at での録画まで)。
 
 ## 起動方法
 

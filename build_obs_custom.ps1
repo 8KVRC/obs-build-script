@@ -11,6 +11,11 @@ $ErrorActionPreference = "Stop"
 # (they keep files locked and block Visual Studio Installer).
 $env:MSBUILDDISABLENODEREUSE = "1"
 
+# A user-wide vcpkg integration ("vcpkg integrate install") adds vcpkg's include folder and libraries
+# to every Visual Studio C++ project, so a dependency could pick up vcpkg's copy of a library
+# instead of its own. Turn it off for this build (MSBuild reads the property from the environment).
+$env:VcpkgEnabled = "false"
+
 $TargetBitrate = 576
 
 $WorkDir = $PSScriptRoot
@@ -29,6 +34,22 @@ function Exec-Checked {
     & $ScriptBlock
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "$ErrorMessage (Exit Code: $LASTEXITCODE)"
+    }
+}
+
+# CMake refuses a build folder whose cache was created somewhere else (e.g. after the work
+# folder was moved). Then delete the cache so that the configure starts over.
+function Remove-MovedCMakeCache ([string]$BuildDir) {
+    $Cache = Join-Path $BuildDir 'CMakeCache.txt'
+    if (-not (Test-Path $Cache)) { return }
+    $Line = Select-String -Path $Cache -Pattern '^CMAKE_CACHEFILE_DIR:INTERNAL=(.*)$' | Select-Object -First 1
+    if (-not $Line) { return }
+    $Cached = $Line.Matches[0].Groups[1].Value -replace '/', '\'
+    $Current = (Resolve-Path $BuildDir).ProviderPath
+    if ($Cached.TrimEnd('\') -ne $Current.TrimEnd('\')) {
+        Write-Host "The build folder was moved ($Cached). Starting its CMake configure over."
+        Remove-Item -Force $Cache
+        Remove-Item -Recurse -Force (Join-Path $BuildDir 'CMakeFiles') -ErrorAction SilentlyContinue
     }
 }
 
@@ -57,6 +78,7 @@ if (-not (Test-Path "$WorkDir\fdk-aac")) {
     Exec-Checked { git pull } "Failed to pull fdk-aac"
 }
 Set-Location "$WorkDir\fdk-aac"
+Remove-MovedCMakeCache "$WorkDir\fdk-aac\build"
 Exec-Checked { cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -A x64 -DCMAKE_INSTALL_PREFIX="$FdkInstallDir" } "Failed to configure fdk-aac"
 Exec-Checked { cmake --build build --config Release } "Failed to build fdk-aac"
 Exec-Checked { cmake --build build --config Release --target install } "Failed to install fdk-aac"
@@ -224,6 +246,17 @@ function Build-FFmpegWithAacAt {
     Exec-Checked { git fetch --tags --prune --force } "Failed to fetch obs-deps tags"
     Exec-Checked { git checkout -f $DepsVersion } "Failed to checkout obs-deps $DepsVersion"
     Exec-Checked { git clean -fd -- deps.ffmpeg } "Failed to clean obs-deps scripts"
+
+    # obs-deps turns Windows paths into MSYS2 paths ("C:" -> "/C") with the pattern '([A-Fa-f]):',
+    # which only matches drives A to F. On drive G or later the path stays "Z:/...", and MSYS2 splits
+    # PKG_CONFIG_LIBDIR at the ":" (e.g. FFmpeg: "aom >= 2.0.0 not found using pkg-config").
+    # Accept every drive letter.
+    foreach ($DepScript in Get-ChildItem "$ObsDepsDir\deps.ffmpeg\*.ps1") {
+        $DepText = [System.IO.File]::ReadAllText($DepScript.FullName)
+        if ($DepText.Contains("'([A-Fa-f]):'")) {
+            Write-TextLF $DepScript.FullName $DepText.Replace("'([A-Fa-f]):'", "'([A-Za-z]):'")
+        }
+    }
 
     # Use the same Visual Studio that obs-deps picks: its Setup-Target.ps1 has the version range
     # (e.g. [16.0,18.0) = VS 2022 for obs-deps 2025-08-23, [17.0,19.0) = VS 2026 for 2026-10-23).
@@ -648,6 +681,10 @@ if (-not $SkipAacAt) {
 }
 
 Set-Location $ObsDir
+# OBS also configures a 32-bit helper project in build_x86 (cmake/windows/architecture.cmake).
+foreach ($ObsBuildDir in Get-ChildItem -Path $ObsDir -Directory -Filter 'build_*' -ErrorAction SilentlyContinue) {
+    Remove-MovedCMakeCache $ObsBuildDir.FullName
+}
 # CMake refuses to change the toolset of an existing build tree: start the configure over then.
 $ObsCache = "$ObsDir\build_x64\CMakeCache.txt"
 if (Test-Path $ObsCache) {

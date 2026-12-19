@@ -155,7 +155,26 @@ libvpx は、Visual Studio のプロジェクトの中で、アセンブラを�
 obs-deps の `2025-08-23` から `2026-10-23` までの変更のうち、nasm 3.x のための修正は aom と libvpx (2-6) の 2 つだけでした。
 古い obs-deps のほかのライブラリ (SVT-AV1 など) は、nasm 3.02 でそのままビルドできました。FFmpeg 7.1.1 の `configure` が使う nasm の機能の確かめ方も、nasm 3.02 で通ります。
 
-### 2-10. 補足: obs-deps の各工程に修正を足すときの注意
+### 2-10. 作業フォルダが G ドライブ以降にあると FFmpeg の設定が失敗する
+
+| | |
+|---|---|
+| 症状 | FFmpeg の設定で `ERROR: aom >= 2.0.0 not found using pkg-config` (aom はビルドできていて、`aom.pc` も正しい) |
+| 原因 | obs-deps は、Windows のパス (`C:\...`) を MSYS2 のパス (`/C/...`) に直すときに `([A-Fa-f]):` という形で探す。A〜F のドライブしか直らず、`Z:/claude/...` のまま渡る。MSYS2 の `pkg-config` は `PKG_CONFIG_LIBDIR` を `:` で区切るので、`Z` と `/claude/...` に分かれて見つからない |
+| 対策 | obs-deps の各ライブラリのスクリプトで、この形を `([A-Za-z]):` (すべてのドライブ) に直す |
+| 確認 | MSYS2 の `pkg-config` で、`Z:/...` の形は見つからず、`/Z/...` の形は見つかった |
+
+調べるときの注意: PATH に GStreamer がある PC では、MSYS2 の外から `pkg-config` を呼ぶと GStreamer の (Windows 用の) `pkg-config.exe` が使われ、どちらの形でも見つかってしまう。MSYS2 の `pkg-config` は `/usr/bin/pkg-config` とフルパスで呼んで確かめる。
+
+### 2-11. 作業フォルダを移動すると、2 回目のビルドが最初で止まる
+
+| | |
+|---|---|
+| 症状 | 作業フォルダを別の場所に移してから `install.bat` を実行すると、fdk-aac の設定 (CMake) で止まる |
+| 原因 | CMake のキャッシュ (`CMakeCache.txt`) には、作ったときのフォルダが記録されていて、別の場所では使えない。ショートカット (`.lnk`) も古い場所を指したままになる |
+| 対策 | fdk-aac と OBS のビルドの前に、キャッシュに記録された場所と今の場所を比べ、違えばキャッシュを消して設定をやり直す。ショートカットは `install.bat` を実行するたびに作り直される |
+
+### 2-12. 補足: obs-deps の各工程に修正を足すときの注意
 
 - obs-deps は、依存ライブラリの場所 (`$Path`) を `librist` のような相対パスで持っていて、修正を足す Patch の工程は、すでにその中に移動しています。`Join-Path $Path ...` と書くと存在しない場所を指し、修正が黙って飛ばされます。今いる場所 (`(Get-Location).ProviderPath`) を基準にします。
 - 修正は、必ず Patch の工程 (ソースの取得の後、設定の前) の最後に足します。古い obs-deps では、libvpx と aom に Patch の工程が無く、aom はパッチを Fixup の工程 (ビルドの後) で当てています。「パッチを当てる行の後ろ」を目印にすると、Fixup に入ってしまい、修正が間に合いません。Patch の工程が無いときは、工程ごと足します。
@@ -172,6 +191,7 @@ aac_at とは別に、同じ PC で OBS 33.0.3 をビルドするときに必要
 | OBS 33.0.3 は VS 2026 の中の MSVC 14.44 (`v143,version=14.44`) を指定している。VS 2026 はこれを `14.44.17.14` というフォルダに入れるため、CMake が見つけられない | 正式な版を `-T v143,version=14.44.17.14` で渡す (プリセットの指定を上書き) |
 | VC++ ランタイムのコピーが一度も動いていなかった (VS 2026 を `...\2026` で探していた / DLL の入っていない `v143` フォルダを選んでいた) | vswhere で探し、実際の版番号が一番新しいもの (14.52) をコピーする。作り直した FFmpeg は 14.52 でビルドしているので、ここは大事 |
 | ビルドの後に MSBuild のプロセスが残り、Visual Studio Installer が止まる | `MSBUILDDISABLENODEREUSE=1` で残さない |
+| 利用者が vcpkg を PC 全体に組み込んでいる (`vcpkg integrate install`) と、Visual Studio のプロジェクトで作るライブラリ (libvpx) のコンパイルに vcpkg のフォルダが足され、vcpkg 側の同じ名前のライブラリを使ってしまうおそれがある | このビルドの中だけ `VcpkgEnabled=false` にする。libvpx のプロジェクトで、vcpkg のフォルダが足されなくなることを確かめた |
 
 ---
 
